@@ -28,7 +28,7 @@ public class AgentService {
     private final PermissionService permissionService;
     private final ObjectMapper objectMapper;
 
-    @Value("${codebuddy.model.default:claude-sonnet-4}")
+    @Value("${codebuddy.model.default:glm-5.1}")
     private String defaultModel;
 
     @Value("${codebuddy.model.max-turns:30}")
@@ -37,23 +37,28 @@ public class AgentService {
     @Value("${codebuddy.cli.timeout-seconds:300}")
     private int cliTimeout;
 
+    @Value("${codebuddy.cli.path:}")
+    private String cliPath;
+
     // 默认系统提示词
     private String defaultSystemPrompt;
 
-    // 模型列表
+    // 模型列表（仅包含当前账号支持的模型）
     private static final List<Map<String, String>> AVAILABLE_MODELS = Arrays.asList(
-            createModel("claude-sonnet-4", "Claude Sonnet 4"),
-            createModel("claude-opus-4", "Claude Opus 4"),
-            createModel("claude-3.5-sonnet", "Claude 3.5 Sonnet"),
-            createModel("claude-3.5-haiku", "Claude 3.5 Haiku"),
-            createModel("deepseek-v3", "DeepSeek V3"),
-            createModel("deepseek-r1", "DeepSeek R1"),
-            createModel("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            createModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
-            createModel("gpt-5", "GPT-5"),
-            createModel("gpt-5-mini", "GPT-5 Mini"),
-            createModel("gpt-5-nano", "GPT-5 Nano"),
-            createModel("hunyuan-2.0-instruct", "混元 2.0")
+            createModel("glm-5.1", "GLM 5.1"),
+            createModel("glm-5.0", "GLM 5.0"),
+            createModel("glm-5.0-turbo", "GLM 5.0 Turbo"),
+            createModel("glm-5v-turbo", "GLM 5V Turbo"),
+            createModel("glm-4.7", "GLM 4.7"),
+            createModel("minimax-m3-play", "MiniMax M3 Play"),
+            createModel("minimax-m2.7", "MiniMax M2.7"),
+            createModel("minimax-m2.5", "MiniMax M2.5"),
+            createModel("kimi-k2.6", "Kimi K2.6"),
+            createModel("kimi-k2.5", "Kimi K2.5"),
+            createModel("hy3-preview-agent", "混元 3 Preview"),
+            createModel("deepseek-v4-pro", "DeepSeek V4 Pro"),
+            createModel("deepseek-v4-flash", "DeepSeek V4 Flash"),
+            createModel("deepseek-v3-2-volc", "DeepSeek V3.2")
     );
 
     public AgentService(EnvConfigService envConfig, PermissionService permissionService, ObjectMapper objectMapper) {
@@ -83,6 +88,12 @@ public class AgentService {
             log.error("加载默认系统提示词失败", e);
             this.defaultSystemPrompt = buildDefaultPrompt();
         }
+
+        // 解析 codebuddy 路径
+        if (cliPath == null || cliPath.isEmpty()) {
+            cliPath = resolveCodebuddyPath();
+        }
+        log.info("CodeBuddy CLI 路径: {}", cliPath);
     }
 
     public String getDefaultSystemPrompt() {
@@ -145,7 +156,7 @@ public class AgentService {
 
         // 构建 CLI 命令
         List<String> command = new ArrayList<>();
-        command.add("codebuddy");
+        command.add(cliPath);
         command.add("-p");
         command.add(fullPrompt.toString());
         command.add("--model");
@@ -237,7 +248,8 @@ public class AgentService {
 
         // 检查 CLI 登录状态
         try {
-            ProcessBuilder pb = new ProcessBuilder("codebuddy", "whoami");
+            String cmd = cliPath != null && !cliPath.isEmpty() ? cliPath : "codebuddy";
+            ProcessBuilder pb = new ProcessBuilder(cmd, "whoami");
             pb.redirectErrorStream(true);
             Process p = pb.start();
             StringBuilder output = new StringBuilder();
@@ -268,6 +280,85 @@ public class AgentService {
 
     // ========== Private Methods ==========
 
+    /**
+     * 解析 codebuddy CLI 的完整路径
+     */
+    private String resolveCodebuddyPath() {
+        // 按优先级尝试多个路径
+        String[] possiblePaths = {
+            System.getProperty("codebuddy.path"),               // -Dcodebuddy.path=/path/to/codebuddy
+            System.getenv("CODEBUDDY_PATH"),                    // 环境变量
+            findInPath("codebuddy"),                            // 在 PATH 中搜索
+            findNodeBin("codebuddy")                            // 在 Node.js 安装目录中搜索
+        };
+
+        for (String path : possiblePaths) {
+            if (path != null && !path.isEmpty()) {
+                File f = new File(path);
+                if (f.exists() && f.canExecute()) {
+                    return f.getAbsolutePath();
+                }
+            }
+        }
+
+        // 默认返回 "codebuddy"，依赖系统 PATH
+        return "codebuddy";
+    }
+
+    /**
+     * 在系统 PATH 中搜索可执行文件
+     */
+    private String findInPath(String name) {
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null) return null;
+        for (String dir : pathEnv.split(File.pathSeparator)) {
+            File f = new File(dir, name);
+            if (f.exists() && f.canExecute()) {
+                return f.getAbsolutePath();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 在常见的 Node.js 全局安装目录中搜索可执行文件
+     */
+    private String findNodeBin(String name) {
+        String[] nodeDirs = {
+            System.getProperty("user.home") + "/.workbuddy/binaries/node/versions",
+            System.getProperty("user.home") + "/.nvm/versions/node",
+            "/usr/local/lib/node_modules",
+            "/opt/homebrew/lib/node_modules",
+            "/usr/local/bin",
+            "/opt/homebrew/bin"
+        };
+
+        for (String base : nodeDirs) {
+            File baseDir = new File(base);
+            if (baseDir.exists()) {
+                if (base.contains("versions")) {
+                    // 搜索所有版本的 bin 目录
+                    File[] versionDirs = baseDir.listFiles();
+                    if (versionDirs != null) {
+                        for (File vDir : versionDirs) {
+                            File binDir = new File(vDir, "bin");
+                            File exe = new File(binDir, name);
+                            if (exe.exists() && exe.canExecute()) {
+                                return exe.getAbsolutePath();
+                            }
+                        }
+                    }
+                } else {
+                    File exe = new File(base, name);
+                    if (exe.exists() && exe.canExecute()) {
+                        return exe.getAbsolutePath();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private void processCliOutput(String line, Consumer<Map.Entry<String, String>> onEvent) {
         if (line == null || line.trim().isEmpty()) return;
 
@@ -278,7 +369,7 @@ public class AgentService {
 
             switch (type) {
                 case "assistant":
-                    // 助手消息内容
+                    // 助手消息内容（含 thinking/text/tool_use 块）
                     if (node.has("message")) {
                         JsonNode msg = node.get("message");
                         if (msg.has("content")) {
@@ -295,8 +386,23 @@ public class AgentService {
                     }
                     break;
 
+                case "user":
+                    // 工具执行结果返回（包含 tool_result 块）
+                    if (node.has("message")) {
+                        JsonNode msg = node.get("message");
+                        if (msg.has("content")) {
+                            JsonNode content = msg.get("content");
+                            if (content.isArray()) {
+                                for (JsonNode block : content) {
+                                    processContentBlock(block, onEvent);
+                                }
+                            }
+                        }
+                    }
+                    break;
+
                 case "system":
-                    // 系统消息（初始化）
+                    // 系统消息（初始化/状态）
                     onEvent.accept(new AbstractMap.SimpleEntry<>("system", objectMapper.writeValueAsString(node)));
                     break;
 
@@ -330,9 +436,19 @@ public class AgentService {
                 String text = block.has("text") ? block.get("text").asText() : "";
                 onEvent.accept(new AbstractMap.SimpleEntry<>("text",
                         "{\"text\":\"" + escapeJson(text) + "\"}"));
+            } else if ("thinking".equals(blockType)) {
+                // AI 思考过程
+                String thinking = block.has("thinking") ? block.get("thinking").asText() : "";
+                onEvent.accept(new AbstractMap.SimpleEntry<>("thinking",
+                        "{\"content\":\"" + escapeJson(thinking) + "\"}"));
             } else if ("tool_use".equals(blockType)) {
                 onEvent.accept(new AbstractMap.SimpleEntry<>("tool",
                         objectMapper.writeValueAsString(block)));
+            } else if ("tool_result".equals(blockType)) {
+                onEvent.accept(new AbstractMap.SimpleEntry<>("tool_result",
+                        objectMapper.writeValueAsString(block)));
+            } else {
+                log.debug("忽略未知 content block 类型: {}", blockType);
             }
         } catch (Exception e) {
             log.warn("处理 content block 失败: {}", e.getMessage());

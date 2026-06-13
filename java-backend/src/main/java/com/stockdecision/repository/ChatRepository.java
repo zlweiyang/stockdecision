@@ -78,7 +78,7 @@ public class ChatRepository {
             session.setTitle("新对话");
         }
         if (session.getModel() == null) {
-            session.setModel("claude-sonnet-4");
+            session.setModel("glm-5.1");
         }
         if (session.getPermissionMode() == null) {
             session.setPermissionMode("default");

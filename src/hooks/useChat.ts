@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Message, ToolCall, PermissionRequest, PermissionMode, Session, CustomAgent, ContentBlock } from '../types';
+import { Message, ToolCall, PermissionRequest, PermissionMode, Session, CustomAgent, ContentBlock, ExecutionPhase } from '../types';
 
 const STORAGE_KEYS = {
   draftInput: 'draftInput',
@@ -195,6 +195,33 @@ export function useChat(options: UseChatOptions) {
                     }
                     return s;
                   }));
+                } else if (data.type === 'thinking') {
+                  // AI 思考过程 — 创建或更新最后一个 thinking 块
+                  const thinkingContent: string = data.content || '';
+                  
+                  const lastBlock = contentBlocks[contentBlocks.length - 1];
+                  if (lastBlock && lastBlock.type === 'thinking') {
+                    // 追加到现有 thinking 块
+                    lastBlock.content += thinkingContent;
+                  } else {
+                    // 结束当前文本块，新建 thinking 块
+                    currentTextBlock = '';
+                    contentBlocks.push({ type: 'thinking', content: thinkingContent });
+                  }
+                  
+                  setSessions(prev => prev.map(s => {
+                    if (s.id === realSessionId) {
+                      return {
+                        ...s,
+                        messages: s.messages.map(m => 
+                          m.id === realAssistantMessageId 
+                            ? { ...m, contentBlocks: [...contentBlocks] }
+                            : m
+                        )
+                      };
+                    }
+                    return s;
+                  }));
                 } else if (data.type === 'text') {
                   fullContent += data.content;
                   currentTextBlock += data.content;
@@ -249,17 +276,27 @@ export function useChat(options: UseChatOptions) {
                     return s;
                   }));
                 } else if (data.type === 'tool_result') {
-                  const toolId = data.toolId;
+                  // 后端 CLI 返回 tool_use_id，前端使用 toolId
+                  const toolId = data.toolId || data.tool_use_id;
                   const toolIndex = toolId 
                     ? currentToolCalls.findIndex(t => t.id === toolId)
                     : currentToolCalls.length - 1;
                   
                   if (toolIndex >= 0) {
-                    currentToolCalls[toolIndex].status = data.isError ? 'error' : 'completed';
-                    currentToolCalls[toolIndex].isError = data.isError || false;
-                    currentToolCalls[toolIndex].result = typeof data.content === 'string' 
-                      ? data.content 
-                      : JSON.stringify(data.content);
+                    currentToolCalls[toolIndex].status = data.isError || data.is_error ? 'error' : 'completed';
+                    currentToolCalls[toolIndex].isError = data.isError || data.is_error || false;
+                    
+                    // 提取结果内容（CLI 返回的 content 可能是数组）
+                    const rawContent = data.content;
+                    if (Array.isArray(rawContent)) {
+                      currentToolCalls[toolIndex].result = rawContent
+                        .map((c: any) => (typeof c === 'object' && c.text) ? c.text : JSON.stringify(c))
+                        .join('\n');
+                    } else if (typeof rawContent === 'string') {
+                      currentToolCalls[toolIndex].result = rawContent;
+                    } else {
+                      currentToolCalls[toolIndex].result = JSON.stringify(rawContent);
+                    }
                     
                     // 同步更新 contentBlocks 中对应的工具调用
                     const blockIndex = contentBlocks.findIndex(

@@ -88,16 +88,21 @@ public class ChatController {
                 userMsg.setModel(model);
                 sessionService.createMessage(userMsg);
 
-                // 3. 发送 init 事件（同步 sessionId 和 messageId 给前端）
-                Map<String, Object> initData = new HashMap<>();
-                initData.put("sessionId", session.getId());
-                initData.put("messageId", userMsg.getId());
-                sendEvent(emitter, "init", initData);
+                // 3. 预生成助手消息 ID
+                final String assistantMsgId = UUID.randomUUID().toString();
+                final String finalSessionId = session.getId();
 
-                // 4. 获取历史对话
+                // 4. 发送 init 事件（前端解析 data.type，需匹配格式）
+                Map<String, Object> initData = new HashMap<>();
+                initData.put("type", "init");
+                initData.put("sessionId", finalSessionId);
+                initData.put("assistantMessageId", assistantMsgId);
+                initData.put("model", model);
+                sendEvent(emitter, initData);
+
+                // 5. 获取历史对话
                 List<Map<String, String>> history = new ArrayList<>();
                 List<Message> pastMessages = sessionService.getMessagesBySession(session.getId());
-                // 排除刚添加的用户消息
                 for (Message m : pastMessages) {
                     if (!m.getId().equals(userMsg.getId())) {
                         Map<String, String> hm = new HashMap<>();
@@ -107,11 +112,9 @@ public class ChatController {
                     }
                 }
 
-                // 5. 流式调用 AI
+                // 6. 流式调用 AI
                 final StringBuilder fullContent = new StringBuilder();
                 final List<ToolCall> toolCalls = new ArrayList<>();
-                final String assistantMsgId = UUID.randomUUID().toString();
-                final String finalSessionId = session.getId();
 
                 agentService.chat(userMessage, model, systemPrompt, cwd, permissionMode, history,
                         event -> {
@@ -120,70 +123,88 @@ public class ChatController {
                                 String data = event.getValue();
 
                                 switch (type) {
+                                    case "thinking":
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> thinkMap = objectMapper.readValue(data, Map.class);
+                                        thinkMap.put("type", "thinking");
+                                        sendEvent(emitter, thinkMap);
+                                        break;
+
                                     case "text":
-                                        // 累积文本内容
-                                        Map<String, Object> textData = objectMapper.readValue(
-                                                data, Map.class);
-                                        String text = (String) textData.get("text");
+                                        Map<String, Object> textMap = objectMapper.readValue(data, Map.class);
+                                        String text = (String) textMap.get("text");
                                         fullContent.append(text);
 
                                         Map<String, Object> textEvent = new HashMap<>();
-                                        textEvent.put("text", text);
-                                        textEvent.put("messageId", assistantMsgId);
-                                        sendEvent(emitter, "text", textEvent);
+                                        textEvent.put("type", "text");
+                                        textEvent.put("content", text);
+                                        sendEvent(emitter, textEvent);
                                         break;
 
                                     case "tool":
-                                        // 工具调用
                                         @SuppressWarnings("unchecked")
-                                        Map<String, Object> toolData = objectMapper.readValue(
-                                                data, Map.class);
+                                        Map<String, Object> toolData = objectMapper.readValue(data, Map.class);
                                         ToolCall tc = objectMapper.convertValue(toolData, ToolCall.class);
                                         toolCalls.add(tc);
 
                                         Map<String, Object> toolEvent = new HashMap<>();
-                                        toolEvent.put("toolCall", tc);
-                                        toolEvent.put("messageId", assistantMsgId);
-                                        sendEvent(emitter, "tool", toolEvent);
+                                        toolEvent.put("type", "tool");
+                                        toolEvent.put("id", tc.getId());
+                                        toolEvent.put("name", tc.getName());
+                                        toolEvent.put("input", tc.getInput());
+                                        sendEvent(emitter, toolEvent);
                                         break;
 
                                     case "tool_result":
-                                        // 工具结果
-                                        sendEvent(emitter, "tool_result", data);
-                                        break;
-
-                                    case "system":
-                                        // 系统消息（包含 session_id 等信息）
-                                        sendEvent(emitter, "init", data);
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> trMap = objectMapper.readValue(data, Map.class);
+                                        trMap.put("type", "tool_result");
+                                        sendEvent(emitter, trMap);
                                         break;
 
                                     case "done":
-                                        // AI 完成
                                         Map<String, Object> doneData = new HashMap<>();
+                                        doneData.put("type", "done");
                                         doneData.put("messageId", assistantMsgId);
                                         doneData.put("sessionId", finalSessionId);
                                         doneData.put("usage", objectMapper.readTree(data));
-                                        sendEvent(emitter, "done", doneData);
+                                        sendEvent(emitter, doneData);
                                         break;
 
                                     case "error":
-                                        sendEvent(emitter, "error", data);
+                                        // 已在 AgentService 中构建了含 message 的 JSON
+                                        String errorData = data;
+                                        if (!data.startsWith("{")) {
+                                            errorData = "{\"message\":\"" + escapeJsonPartial(data) + "\"}";
+                                        }
+                                        Map<String, Object> errMap = new HashMap<>(objectMapper.readValue(errorData, Map.class));
+                                        errMap.put("type", "error");
+                                        sendEvent(emitter, errMap);
                                         break;
 
                                     default:
-                                        // 其他事件透传
-                                        sendEvent(emitter, type, data);
+                                        // 未知事件，添加 type 后透传
+                                        try {
+                                            @SuppressWarnings("unchecked")
+                                            Map<String, Object> unknownMap = objectMapper.readValue(data, Map.class);
+                                            unknownMap.put("type", type);
+                                            sendEvent(emitter, unknownMap);
+                                        } catch (Exception ignored) {
+                                            log.debug("忽略非 JSON 事件: {}", type);
+                                        }
                                 }
                             } catch (Exception e) {
                                 log.error("处理SSE事件失败: type={}", event.getKey(), e);
                                 try {
-                                    sendEvent(emitter, "error",
-                                            "{\"message\":\"" + e.getMessage() + "\"}");
+                                    Map<String, Object> errData = new HashMap<>();
+                                    errData.put("type", "error");
+                                    errData.put("message", e.getMessage());
+                                    sendEvent(emitter, errData);
                                 } catch (IOException ignored) {}
                             }
                         });
 
-                // 6. 保存助手消息
+                // 7. 保存助手消息
                 Message assistantMsg = new Message();
                 assistantMsg.setId(assistantMsgId);
                 assistantMsg.setSessionId(session.getId());
@@ -195,17 +216,15 @@ public class ChatController {
                 }
                 sessionService.createMessage(assistantMsg);
 
-                // 7. 更新 SDK session ID（如果 CLI 返回了）
-                // 注：CLI 模式下 SDK session ID 可能不适用
-
                 emitter.complete();
 
             } catch (Exception e) {
                 log.error("Chat 处理异常", e);
                 try {
                     Map<String, Object> errorData = new HashMap<>();
+                    errorData.put("type", "error");
                     errorData.put("message", e.getMessage() != null ? e.getMessage() : "未知错误");
-                    sendEvent(emitter, "error", errorData);
+                    sendEvent(emitter, errorData);
                     emitter.complete();
                 } catch (IOException ex) {
                     emitter.completeWithError(ex);
@@ -240,16 +259,22 @@ public class ChatController {
 
     // ========== Helper ==========
 
-    private void sendEvent(SseEmitter emitter, String event, Object data) throws IOException {
+    /**
+     * 发送 SSE 事件（不带 event name，前端通过 data.type 区分）
+     */
+    private void sendEvent(SseEmitter emitter, Object data) throws IOException {
         emitter.send(SseEmitter.event()
-                .name(event)
                 .data(objectMapper.writeValueAsString(data)));
     }
 
-    private void sendEvent(SseEmitter emitter, String event, String data) throws IOException {
-        emitter.send(SseEmitter.event()
-                .name(event)
-                .data(data));
+    /**
+     * 简单的 JSON 字符串转义（仅用于错误消息）
+     */
+    private String escapeJsonPartial(String text) {
+        if (text == null) return "";
+        return text.replace("\\", "\\\\")
+                   .replace("\"", "\\\"")
+                   .replace("\n", "\\n");
     }
 
     // ========== Request DTOs ==========

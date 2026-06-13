@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '新对话',
-    model TEXT NOT NULL DEFAULT 'claude-sonnet-4',
+    model TEXT NOT NULL DEFAULT 'glm-5.1',
     agent_id TEXT,
     sdk_session_id TEXT,
     permission_mode TEXT DEFAULT 'default',

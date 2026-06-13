@@ -20,11 +20,17 @@ export interface ToolCall {
 }
 
 /**
- * 内容块类型 - 支持文字和工具调用按顺序排列
+ * 内容块类型 - 支持文字、思考过程、工具调用按顺序排列
  */
 export type ContentBlock = 
   | { type: 'text'; text: string }
+  | { type: 'thinking'; content: string }
   | { type: 'tool_use'; toolCall: ToolCall };
+
+/**
+ * 执行阶段
+ */
+export type ExecutionPhase = 'init' | 'thinking' | 'executing' | 'reporting' | 'done';
 
 export interface Message {
   id: string;
