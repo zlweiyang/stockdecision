@@ -6,9 +6,16 @@ node_modules/
 
 # Database files
 data/
+java-backend/data/
 
 # Build output
 dist/
+java-backend/target/
+
+# Java
+*.class
+*.jar
+*.war
 
 # IDE
 .vscode/
