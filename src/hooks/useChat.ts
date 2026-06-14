@@ -23,6 +23,8 @@ interface NewChatOptions {
   agentId: string;
   cwd: string;
   permissionMode: PermissionMode;
+  analysisType?: string;  // 分析类型：'stock' | 'stock-screen' | 'market_overview'
+  forceNewSession?: boolean; // 强制创建新会话（快捷卡片点击时使用）
 }
 
 export function useChat(options: UseChatOptions) {
@@ -60,8 +62,12 @@ export function useChat(options: UseChatOptions) {
     let currentAgentId = currentSession?.agentId || 'default';
     let currentPermissionMode = currentSession?.permissionMode || 'default';
     
-    // 如果没有当前会话，使用新对话页面的选项创建新会话
-    if (!sessionId && newChatOptions) {
+    // 创建新会话的条件：
+    // 1. 没有当前会话（!sessionId）且有 newChatOptions
+    // 2. newChatOptions 带有 forceNewSession 标志（快捷卡片点击）
+    const shouldCreateNewSession = (!sessionId && !!newChatOptions) || !!newChatOptions?.forceNewSession;
+    
+    if (shouldCreateNewSession && newChatOptions) {
       const selectedAgent = getAgent(newChatOptions.agentId);
       const agentPermissionMode = selectedAgent?.permissionMode || 'default';
       const finalPermissionMode = newChatOptions.permissionMode !== 'default' 
@@ -131,10 +137,17 @@ export function useChat(options: UseChatOptions) {
 
     const agent = getAgent(currentAgentId);
     const systemPrompt = agent?.systemPrompt;
+    const analysisType = newChatOptions?.analysisType;  // 分析类型
 
     // 使用 AbortController 设置请求超时（5分钟）
     const abortController = new AbortController();
     const timeoutId = setTimeout(() => abortController.abort(), 5 * 60 * 1000);
+    
+    // isLoading 安全超时：防止异常情况下 loading 状态卡死（6分钟）
+    const loadingSafetyId = setTimeout(() => {
+      console.warn('[useChat] isLoading stuck, force resetting');
+      setIsLoading(false);
+    }, 6 * 60 * 1000);
 
     try {
       const response = await fetch('/api/chat', {
@@ -147,6 +160,7 @@ export function useChat(options: UseChatOptions) {
           systemPrompt,
           cwd: currentCwd,
           permissionMode: currentPermissionMode,
+          analysisType: analysisType || undefined,  // 传递分析类型给后端
         }),
         signal: abortController.signal,
       });
@@ -377,6 +391,7 @@ export function useChat(options: UseChatOptions) {
       }));
     } finally {
       clearTimeout(timeoutId);
+      clearTimeout(loadingSafetyId);
       setIsLoading(false);
     }
   }, [currentSession, currentSessionId, selectedModel, getAgent, updateSessionModel, setCurrentSessionId, setSessions, isLoading]);

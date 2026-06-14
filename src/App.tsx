@@ -13,6 +13,7 @@ import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { SettingsPage } from './components/SettingsPage';
 import { ChatPage } from './pages/ChatPage';
+import { ReportPage } from './pages/ReportPage';
 
 function App() {
   return (
@@ -20,6 +21,7 @@ function App() {
       <Route path="/" element={<AppContent />} />
       <Route path="/chat/:sessionId" element={<AppContent />} />
       <Route path="/settings" element={<AppContent />} />
+      <Route path="/reports" element={<AppContent />} />
     </Routes>
   );
 }
@@ -29,6 +31,7 @@ function AppContent() {
   const { sessionId: urlSessionId } = useParams<{ sessionId: string }>();
   const location = useLocation();
   const isSettingsPage = location.pathname === '/settings';
+  const isReportsPage = location.pathname === '/reports';
   
   // Hooks
   const { theme, toggleTheme } = useTheme();
@@ -79,10 +82,10 @@ function AppContent() {
   useEffect(() => {
     if (urlSessionId && urlSessionId !== currentSessionId) {
       setCurrentSessionId(urlSessionId);
-    } else if (!urlSessionId && !isSettingsPage && currentSessionId) {
+    } else if (!urlSessionId && !isSettingsPage && !isReportsPage && currentSessionId) {
       setCurrentSessionId(null);
     }
-  }, [urlSessionId, isSettingsPage, currentSessionId, setCurrentSessionId]);
+  }, [urlSessionId, isSettingsPage, isReportsPage, currentSessionId, setCurrentSessionId]);
 
   // 当切换会话时，恢复该会话的模型选择
   useEffect(() => {
@@ -129,6 +132,10 @@ function AppContent() {
     navigate('/settings');
   }, [navigate]);
 
+  const handleOpenReports = useCallback(() => {
+    navigate('/reports');
+  }, [navigate]);
+
   // Sidebar 状态
   const [sidebarOpen, setSidebarOpen] = useState(true);
   
@@ -145,6 +152,7 @@ function AppContent() {
         sessions={sessions}
         currentSessionId={currentSessionId}
         isSettingsPage={isSettingsPage}
+        isReportsPage={isReportsPage}
         sidebarOpen={sidebarOpen}
         agents={agents}
         getAgent={getAgent}
@@ -152,6 +160,7 @@ function AppContent() {
         onSelectSession={handleSelectSession}
         onDeleteSession={handleDeleteSession}
         onOpenSettings={handleOpenSettings}
+        onOpenReports={handleOpenReports}
       />
 
       {/* 主内容区 */}
@@ -162,6 +171,7 @@ function AppContent() {
         {/* 顶部栏 */}
         <Header
           isSettingsPage={isSettingsPage}
+          isReportsPage={isReportsPage}
           sidebarOpen={sidebarOpen}
           theme={theme}
           currentSession={currentSession}
@@ -172,7 +182,7 @@ function AppContent() {
           onRefreshModels={fetchModels}
         />
 
-        {/* 设置页面或聊天页面 */}
+        {/* 页面路由 */}
         {isSettingsPage ? (
           <SettingsPage
             agents={agents}
@@ -180,6 +190,8 @@ function AppContent() {
             onUpdate={updateAgent}
             onDelete={deleteAgent}
           />
+        ) : isReportsPage ? (
+          <ReportPage />
         ) : (
           <ChatPage
             currentSession={currentSession}

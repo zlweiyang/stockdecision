@@ -9,7 +9,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',  // Node.js 后端端口
+        target: 'http://localhost:8080',  // Java 后端端口
         changeOrigin: true
       }
     }

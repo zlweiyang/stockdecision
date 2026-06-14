@@ -57,6 +57,18 @@ public class ChatController {
                 String systemPrompt = request.getSystemPrompt();
                 String cwd = request.getCwd();
                 String permissionMode = request.getPermissionMode();
+                String analysisType = request.getAnalysisType();
+
+                // 根据分析类型选择系统提示词
+                String effectiveSystemPrompt = systemPrompt;
+                if (effectiveSystemPrompt == null || effectiveSystemPrompt.isEmpty()) {
+                    String typePrompt = agentService.getSystemPromptForType(analysisType);
+                    effectiveSystemPrompt = typePrompt != null ? typePrompt : agentService.getDefaultSystemPrompt();
+                }
+
+                // 动态计算 maxTurns
+                int maxTurns = agentService.getMaxTurns(analysisType, model);
+                log.info("Chat: analysisType={}, maxTurns={}, model={}", analysisType, maxTurns, model);
 
                 // 1. 获取或创建会话
                 Session session;
@@ -116,7 +128,7 @@ public class ChatController {
                 final StringBuilder fullContent = new StringBuilder();
                 final List<ToolCall> toolCalls = new ArrayList<>();
 
-                agentService.chat(userMessage, model, systemPrompt, cwd, permissionMode, history,
+                agentService.chat(userMessage, model, effectiveSystemPrompt, cwd, permissionMode, history, maxTurns,
                         event -> {
                             try {
                                 String type = event.getKey();
@@ -286,6 +298,7 @@ public class ChatController {
         private String systemPrompt;
         private String cwd;
         private String permissionMode;
+        private String analysisType;
 
         public String getSessionId() { return sessionId; }
         public void setSessionId(String sessionId) { this.sessionId = sessionId; }
@@ -304,6 +317,9 @@ public class ChatController {
 
         public String getPermissionMode() { return permissionMode; }
         public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
+
+        public String getAnalysisType() { return analysisType; }
+        public void setAnalysisType(String analysisType) { this.analysisType = analysisType; }
     }
 
     public static class PermissionResponseRequest {

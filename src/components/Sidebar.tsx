@@ -1,5 +1,5 @@
 import { Button, Tooltip } from 'tdesign-react';
-import { AddIcon, DeleteIcon, SettingIcon } from 'tdesign-icons-react';
+import { AddIcon, DeleteIcon, SettingIcon, TimeIcon } from 'tdesign-icons-react';
 import { Bot } from 'lucide-react';
 import { APP_CONFIG } from '../config';
 import { Session, Agent } from '../types';
@@ -9,6 +9,7 @@ interface SidebarProps {
   sessions: Session[];
   currentSessionId: string | null;
   isSettingsPage: boolean;
+  isReportsPage: boolean;
   sidebarOpen: boolean;
   agents: Agent[];
   getAgent: (id: string) => Agent | undefined;
@@ -16,12 +17,14 @@ interface SidebarProps {
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
   onOpenSettings: () => void;
+  onOpenReports: () => void;
 }
 
 export function Sidebar({
   sessions,
   currentSessionId,
   isSettingsPage,
+  isReportsPage,
   sidebarOpen,
   agents,
   getAgent,
@@ -29,6 +32,7 @@ export function Sidebar({
   onSelectSession,
   onDeleteSession,
   onOpenSettings,
+  onOpenReports,
 }: SidebarProps) {
   return (
     <aside 
@@ -122,11 +126,20 @@ export function Sidebar({
         })}
       </div>
       
-      {/* 底部设置按钮 */}
+      {/* 底部按钮组 */}
       <div 
-        className="p-3 border-t flex-shrink-0"
+        className="p-3 border-t flex-shrink-0 space-y-1"
         style={{ borderColor: 'var(--td-component-border)' }}
       >
+        <Button 
+          icon={<TimeIcon />}
+          onClick={onOpenReports}
+          block
+          variant={isReportsPage ? 'outline' : 'text'}
+          theme={isReportsPage ? 'primary' : 'default'}
+        >
+          定时报告
+        </Button>
         <Button 
           icon={<SettingIcon />}
           onClick={onOpenSettings}

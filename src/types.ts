@@ -91,3 +91,74 @@ export interface PermissionResponse {
   behavior: 'allow' | 'deny';
   message?: string;
 }
+
+/**
+ * 定时报告
+ */
+export type ScheduleType = 'cron' | 'every' | 'once';
+
+export interface ScheduledReport {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule_type: ScheduleType;
+  schedule_value: string;
+  timezone: string;
+  model: string;
+  qq_target_type: 'group' | 'user';
+  qq_target_id: string | null;
+  active: number;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_result: string | null;
+  next_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+  recentRuns?: ReportRun[];
+}
+
+export interface ReportRun {
+  id: string;
+  report_id: string;
+  status: string;
+  content: string | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+/**
+ * 报告表单数据
+ */
+export interface ReportFormData {
+  name: string;
+  prompt: string;
+  schedule_type: ScheduleType;
+  schedule_value: string;
+  timezone: string;
+  model: string;
+  qq_target_type: 'group' | 'user';
+  qq_target_id: string;
+}
+
+/**
+ * QQ Bot 捕获的用户 OpenID
+ */
+export interface QQOpenId {
+  id: number;
+  openid: string;
+  source: string;
+  nickname: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+/**
+ * 本地报告文件
+ */
+export interface ReportFile {
+  name: string;
+  path: string;
+  size: number;
+  mtime: string;
+}

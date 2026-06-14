@@ -55,7 +55,7 @@ public class DatabaseConfig {
     }
 
     private void ensureDataDirectory() {
-        Path dataDir = Paths.get("data");
+        Path dataDir = Paths.get("../data");
         if (!Files.exists(dataDir)) {
             try {
                 Files.createDirectories(dataDir);

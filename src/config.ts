@@ -5,16 +5,16 @@
 
 export const APP_CONFIG = {
   /** 应用名称 */
-  name: 'A股行业ETF分析',
+  name: 'A股智能分析',
   
   /** 应用名称首字母（用于 Logo） */
   nameInitial: 'A',
   
   /** 应用描述 */
-  description: '智能分析A股行业ETF，辅助投资决策',
+  description: '智能分析A股行业ETF与个股，辅助投资决策',
   
   /** 版本号 */
-  version: '1.0.0',
+  version: '1.1.0',
 };
 
 export default APP_CONFIG;

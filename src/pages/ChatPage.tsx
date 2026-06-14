@@ -23,10 +23,15 @@ interface ChatPageProps {
   onPermissionModeChange: (mode: PermissionMode) => void;
 }
 
+// 分析类型：与后端 AgentService.getSystemPromptForType/getMaxTurns 对应
+type AnalysisType = 'stock' | 'stock-screen' | 'market_overview';
+
 interface NewChatOptions {
   agentId: string;
   cwd: string;
   permissionMode: PermissionMode;
+  analysisType?: AnalysisType;
+  forceNewSession?: boolean;
 }
 
 export function ChatPage({
@@ -52,6 +57,7 @@ export function ChatPage({
   // 新对话页面状态
   const [newChatAgentId, setNewChatAgentId] = useState('default');
   const [newChatCwd, setNewChatCwd] = useState('');
+  const [pendingAnalysisType, setPendingAnalysisType] = useState<AnalysisType | null>(null);
 
   // 自动滚动到底部
   useEffect(() => {
@@ -66,16 +72,38 @@ export function ChatPage({
         agentId: newChatAgentId,
         cwd: newChatCwd,
         permissionMode: permissionMode,
+        analysisType: pendingAnalysisType || undefined,
       }, (path) => {
         // 重置新对话选项
         setNewChatAgentId('default');
         setNewChatCwd('');
+        setPendingAnalysisType(null);
         navigate(path);
       });
     } else {
       onSendMessage(message);
     }
-  }, [currentSession, newChatAgentId, newChatCwd, permissionMode, onSendMessage, navigate]);
+  }, [currentSession, newChatAgentId, newChatCwd, permissionMode, pendingAnalysisType, onSendMessage, navigate]);
+
+  // 处理分析类型直接发送（跳过输入框，强制创建新会话）
+  const handleSendStockAnalysis = useCallback((message: string, analysisType?: AnalysisType) => {
+    onSendMessage(message, {
+      agentId: newChatAgentId,
+      cwd: newChatCwd,
+      permissionMode: 'bypassPermissions',
+      analysisType,
+      forceNewSession: true, // 快捷卡片点击始终创建新会话
+    }, (path) => {
+      setNewChatAgentId('default');
+      setNewChatCwd('');
+      navigate(path);
+    });
+  }, [newChatAgentId, newChatCwd, onSendMessage, navigate]);
+
+  // 处理自然语言选股（先填充输入框，下次发送时带上 stock-screen 类型）
+  const handleScreenStock = useCallback((_text: string) => {
+    setPendingAnalysisType('stock-screen');
+  }, []);
 
   const showNewChatView = !currentSession || currentSession.messages.length === 0;
 
@@ -96,6 +124,8 @@ export function ChatPage({
             onSetCwd={setNewChatCwd}
             onSetPermissionMode={onPermissionModeChange}
             onFillInput={onInputChange}
+            onSendStockAnalysis={handleSendStockAnalysis}
+            onScreenStock={handleScreenStock}
           />
         ) : (
           <ChatMessages

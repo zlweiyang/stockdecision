@@ -6,13 +6,14 @@ import {
   MenuFoldIcon,
   MenuUnfoldIcon,
 } from 'tdesign-icons-react';
-import { Bot } from 'lucide-react';
+import { Bot, Clock } from 'lucide-react';
 import { APP_CONFIG } from '../config';
 import { Model, Session, Agent, Theme } from '../types';
 import { ICON_MAP } from '../utils/iconMap';
 
 interface HeaderProps {
   isSettingsPage: boolean;
+  isReportsPage?: boolean;
   sidebarOpen: boolean;
   theme: Theme;
   currentSession: Session | undefined;
@@ -25,6 +26,7 @@ interface HeaderProps {
 
 export function Header({
   isSettingsPage,
+  isReportsPage = false,
   sidebarOpen,
   theme,
   currentSession,
@@ -72,9 +74,9 @@ export function Header({
           className="text-base font-semibold"
           style={{ color: 'var(--td-text-color-primary)' }}
         >
-          {isSettingsPage ? '设置' : (currentSession?.title || APP_CONFIG.name)}
+          {isSettingsPage ? '设置' : isReportsPage ? '定时报告' : (currentSession?.title || APP_CONFIG.name)}
         </h1>
-        {!isSettingsPage && currentSession && (
+        {!isSettingsPage && !isReportsPage && currentSession && (
           <Tag size="small" variant="outline">
             {formatModelName(currentSession.model)}
           </Tag>
@@ -89,7 +91,7 @@ export function Header({
             onClick={onToggleTheme}
           />
         </Tooltip>
-        {!isSettingsPage && (
+        {!isSettingsPage && !isReportsPage && (
           <Tooltip content="刷新模型列表">
             <Button
               variant="outline"

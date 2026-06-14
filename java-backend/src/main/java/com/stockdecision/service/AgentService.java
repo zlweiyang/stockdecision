@@ -15,6 +15,8 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
+import static com.stockdecision.service.SystemPrompts.*;
+
 /**
  * 通过调用 CodeBuddy CLI 实现 Agent SDK 功能。
  * 使用 ProcessBuilder 执行 codebuddy 命令并通过管道读取流式输出。
@@ -117,15 +119,18 @@ public class AgentService {
      * @param cwd          工作目录
      * @param permissionMode 权限模式
      * @param conversationHistory 历史对话
+     * @param maxTurnsOverride 动态 maxTurns（<=0 则使用全局配置）
      * @param onEvent      流式事件回调，参数为 (eventType, jsonData)
      */
     public void chat(String prompt, String model, String systemPrompt, String cwd,
                      String permissionMode, List<Map<String, String>> conversationHistory,
+                     int maxTurnsOverride,
                      Consumer<Map.Entry<String, String>> onEvent) throws Exception {
 
         String effectiveModel = model != null ? model : defaultModel;
         String effectivePrompt = systemPrompt != null ? systemPrompt : defaultSystemPrompt;
         String effectiveCwd = cwd != null ? cwd : System.getProperty("user.dir");
+        int effectiveMaxTurns = maxTurnsOverride > 0 ? maxTurnsOverride : maxTurns;
 
         // 构建完整提示词（含历史记录）
         StringBuilder fullPrompt = new StringBuilder();
@@ -146,13 +151,7 @@ public class AgentService {
         fullPrompt.append("用户: ").append(prompt).append("\n\n助手: ");
 
         // 构建环境变量
-        Map<String, String> env = new HashMap<>(System.getenv());
-        Map<String, String> runtimeEnv = envConfig.getEffectiveEnv();
-        for (Map.Entry<String, String> e : runtimeEnv.entrySet()) {
-            if (e.getValue() != null && !e.getValue().isEmpty()) {
-                env.put(e.getKey(), e.getValue());
-            }
-        }
+        Map<String, String> env = buildEnv();
 
         // 构建 CLI 命令
         List<String> command = new ArrayList<>();
@@ -162,7 +161,7 @@ public class AgentService {
         command.add("--model");
         command.add(effectiveModel);
         command.add("--max-turns");
-        command.add(String.valueOf(maxTurns));
+        command.add(String.valueOf(effectiveMaxTurns));
         command.add("--system-prompt");
         command.add(effectivePrompt);
         command.add("--output-format");
@@ -173,7 +172,7 @@ public class AgentService {
             command.add("--dangerously-skip-permissions");
         }
 
-        log.info("执行 CodeBuddy CLI: model={}, turns={}, cwd={}", effectiveModel, maxTurns, effectiveCwd);
+        log.info("执行 CodeBuddy CLI: model={}, turns={}, cwd={}", effectiveModel, effectiveMaxTurns, effectiveCwd);
 
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.directory(new File(effectiveCwd));
@@ -484,5 +483,132 @@ public class AgentService {
                "2. 给出明确的买入/卖出/观望建议\n" +
                "3. 结合宏观经济和政策面进行综合研判\n\n" +
                "输出格式: 必须包含🎯操作建议，明确给出买入/卖出/观望决策。";
+    }
+
+    // ========== 报告生成（供 ReportScheduler 使用） ==========
+
+    /**
+     * 同步生成报告内容（不流式输出），返回纯文本
+     */
+    public String generateReport(String prompt, String model, String systemPrompt) throws Exception {
+        String effectiveModel = model != null ? model : defaultModel;
+        String effectivePrompt = systemPrompt != null ? systemPrompt : defaultSystemPrompt;
+
+        // 构建 CLI 命令
+        List<String> command = new ArrayList<>();
+        command.add(cliPath);
+        command.add("-p");
+        command.add(prompt);
+        command.add("--model");
+        command.add(effectiveModel);
+        command.add("--max-turns");
+        command.add("8");
+        command.add("--system-prompt");
+        command.add(effectivePrompt);
+        command.add("--output-format");
+        command.add("stream-json");
+        command.add("--dangerously-skip-permissions");
+
+        Map<String, String> env = buildEnv();
+
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.environment().putAll(env);
+        pb.redirectErrorStream(true);
+
+        Process process = pb.start();
+
+        StringBuilder content = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                try {
+                    JsonNode node = objectMapper.readTree(line);
+                    if (node.has("type")) {
+                        String type = node.get("type").asText();
+                        if ("assistant".equals(type) && node.has("message")) {
+                            JsonNode msg = node.get("message");
+                            if (msg.has("content")) {
+                                JsonNode contentNode = msg.get("content");
+                                if (contentNode.isTextual()) {
+                                    content.append(contentNode.asText());
+                                } else if (contentNode.isArray()) {
+                                    for (JsonNode block : contentNode) {
+                                        if ("text".equals(block.get("type").asText()) && block.has("text")) {
+                                            content.append(block.get("text").asText());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // 非 JSON 行，忽略
+                }
+            }
+        }
+
+        boolean finished = process.waitFor(cliTimeout, TimeUnit.SECONDS);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new RuntimeException("报告生成超时 (" + cliTimeout + "秒)");
+        }
+
+        if (process.exitValue() != 0) {
+            log.warn("CodeBuddy CLI 退出码: {}", process.exitValue());
+        }
+
+        return content.toString();
+    }
+
+    /**
+     * 根据分析类型和模型动态计算 maxTurns
+     */
+    public int getMaxTurns(String analysisType, String model) {
+        int baseTurns = 10;
+        if ("stock-screen".equals(analysisType)) {
+            baseTurns = 18;
+        } else if ("stock".equals(analysisType)) {
+            baseTurns = 14;
+        } else if ("market_overview".equals(analysisType)) {
+            baseTurns = 8;
+        }
+
+        if (model != null) {
+            String modelLower = model.toLowerCase();
+            if (modelLower.contains("opus")) {
+                baseTurns = Math.max(8, baseTurns - 2);
+            }
+            if (modelLower.contains("flash") || modelLower.contains("turbo")) {
+                baseTurns = Math.min(25, baseTurns + 3);
+            }
+        }
+
+        return baseTurns;
+    }
+
+    /**
+     * 根据分析类型获取对应的系统提示词
+     */
+    public String getSystemPromptForType(String analysisType) {
+        if ("stock".equals(analysisType)) {
+            return STOCK_SYSTEM_PROMPT;
+        } else if ("stock-screen".equals(analysisType)) {
+            return STOCK_SCREEN_SYSTEM_PROMPT;
+        } else if ("market_overview".equals(analysisType)) {
+            return MARKET_OVERVIEW_PROMPT;
+        }
+        return null; // 返回 null 表示使用默认提示词
+    }
+
+    private Map<String, String> buildEnv() {
+        Map<String, String> env = new HashMap<>(System.getenv());
+        Map<String, String> runtimeEnv = envConfig.getEffectiveEnv();
+        for (Map.Entry<String, String> e : runtimeEnv.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isEmpty()) {
+                env.put(e.getKey(), e.getValue());
+            }
+        }
+        return env;
     }
 }
