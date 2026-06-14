@@ -132,6 +132,10 @@ export function useChat(options: UseChatOptions) {
     const agent = getAgent(currentAgentId);
     const systemPrompt = agent?.systemPrompt;
 
+    // 使用 AbortController 设置请求超时（5分钟）
+    const abortController = new AbortController();
+    const timeoutId = setTimeout(() => abortController.abort(), 5 * 60 * 1000);
+
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
@@ -143,7 +147,8 @@ export function useChat(options: UseChatOptions) {
           systemPrompt,
           cwd: currentCwd,
           permissionMode: currentPermissionMode,
-        })
+        }),
+        signal: abortController.signal,
       });
 
       const reader = response.body?.getReader();
@@ -352,15 +357,18 @@ export function useChat(options: UseChatOptions) {
           }
         }
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Chat error:', error);
+      const errorMsg = error?.name === 'AbortError' 
+        ? '请求超时，请稍后重试' 
+        : '发生错误，请重试';
       setSessions(prev => prev.map(s => {
         if (s.id === sessionId) {
           return {
             ...s,
             messages: s.messages.map(m => 
               m.id === tempAssistantMessageId 
-                ? { ...m, content: '发生错误，请重试', isStreaming: false }
+                ? { ...m, content: errorMsg, isStreaming: false }
                 : m
             )
           };
@@ -368,6 +376,7 @@ export function useChat(options: UseChatOptions) {
         return s;
       }));
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   }, [currentSession, currentSessionId, selectedModel, getAgent, updateSessionModel, setCurrentSessionId, setSessions, isLoading]);
