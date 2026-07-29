@@ -228,7 +228,7 @@ export function ChatMessages({
                     className="text-xs"
                     style={{ color: 'var(--td-text-color-placeholder)' }}
                   >
-                    正在制定分析计划，请稍候
+                    {message.statusText || '正在制定分析计划，请稍候'}
                   </span>
                 </div>
               </div>

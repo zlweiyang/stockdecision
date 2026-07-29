@@ -55,7 +55,11 @@ export function useChat(options: UseChatOptions) {
     newChatOptions?: NewChatOptions,
     onNavigate?: (path: string) => void
   ) => {
-    if (!messageContent.trim() || isLoading) return;
+    console.log('[useChat] sendMessage called, content:', messageContent.slice(0, 50), 'isLoading:', isLoading);
+    if (!messageContent.trim() || isLoading) {
+      console.log('[useChat] sendMessage blocked, isLoading:', isLoading, 'content empty:', !messageContent.trim());
+      return;
+    }
 
     let sessionId = currentSessionId;
     let currentCwd = currentSession?.cwd;
@@ -150,7 +154,12 @@ export function useChat(options: UseChatOptions) {
     }, 6 * 60 * 1000);
 
     try {
-      const response = await fetch('/api/chat', {
+      // 开发环境直连后端（绕过 Vite 代理，Vite 代理会阻断裂 SSE 流式响应）
+      // Vite 编译时 import.meta.env.DEV 会被替换为 true/false
+      const apiBase = import.meta.env.DEV ? 'http://localhost:8080' : '';
+      const fetchUrl = `${apiBase}/api/chat`;
+      console.log('[useChat] Fetching:', fetchUrl, 'DEV:', import.meta.env.DEV);
+      const response = await fetch(fetchUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -163,9 +172,15 @@ export function useChat(options: UseChatOptions) {
           analysisType: analysisType || undefined,  // 传递分析类型给后端
         }),
         signal: abortController.signal,
+        credentials: 'include',  // 允许跨域携带凭证
+        mode: 'cors',            // 显式声明 CORS 模式
       });
 
+      console.log('[useChat] Response status:', response.status, 'ok:', response.ok, 'hasBody:', !!response.body);
       const reader = response.body?.getReader();
+      if (!reader) {
+        console.error('[useChat] No response body reader!');
+      }
       const decoder = new TextDecoder();
       let fullContent = '';
       let usedModel = selectedModel;
@@ -176,17 +191,32 @@ export function useChat(options: UseChatOptions) {
       let realAssistantMessageId = tempAssistantMessageId;
 
       if (reader) {
+        console.log('[useChat] Reader obtained, starting to read stream...');
+        let lineBuffer = ''; // 缓冲跨 chunk 的不完整行
+        let chunkCount = 0;
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            console.log('[useChat] Stream done, total chunks:', chunkCount, 'total content length:', fullContent.length);
+            break;
+          }
+          chunkCount++;
 
-          const chunk = decoder.decode(value);
-          const lines = chunk.split('\n');
+          const chunk = decoder.decode(value, { stream: true });
+          // 将上一次剩余的不完整行拼接到当前 chunk 开头
+          const fullChunk = lineBuffer + chunk;
+          const lines = fullChunk.split('\n');
+          // 最后一行可能不完整，保留到下一次
+          lineBuffer = lines.pop() || '';
 
           for (const line of lines) {
-            if (line.startsWith('data: ')) {
+            // Spring SseEmitter 格式为 "data:{json}"（冒号后无空格）
+            if (line.startsWith('data:')) {
               try {
-                const data = JSON.parse(line.slice(6));
+                const data = JSON.parse(line.slice(5).trim());
+                if (chunkCount <= 3) {
+                  console.log('[useChat] SSE event type:', data.type);
+                }
                 
                 if (data.type === 'init') {
                   realSessionId = data.sessionId;
@@ -214,18 +244,34 @@ export function useChat(options: UseChatOptions) {
                     }
                     return s;
                   }));
+                } else if (data.type === 'status') {
+                  // 后端发来的处理进度状态
+                  const statusText: string = data.message || data.status || '';
+                  console.log('[SSE] status event received:', statusText);
+                  setSessions(prev => prev.map(s => {
+                    if (s.id === realSessionId) {
+                      return {
+                        ...s,
+                        messages: s.messages.map(m => 
+                          m.id === realAssistantMessageId 
+                            ? { ...m, statusText }
+                            : m
+                        )
+                      };
+                    }
+                    return s;
+                  }));
                 } else if (data.type === 'thinking') {
-                  // AI 思考过程 — 创建或更新最后一个 thinking 块
+                  // AI 思考过程 — 创建或更新最后一个 thinking 块（不可变更新）
                   const thinkingContent: string = data.content || '';
                   
                   const lastBlock = contentBlocks[contentBlocks.length - 1];
                   if (lastBlock && lastBlock.type === 'thinking') {
-                    // 追加到现有 thinking 块
-                    lastBlock.content += thinkingContent;
+                    contentBlocks = [...contentBlocks.slice(0, -1), { type: 'thinking', content: lastBlock.content + thinkingContent }];
                   } else {
                     // 结束当前文本块，新建 thinking 块
                     currentTextBlock = '';
-                    contentBlocks.push({ type: 'thinking', content: thinkingContent });
+                    contentBlocks = [...contentBlocks, { type: 'thinking', content: thinkingContent }];
                   }
                   
                   setSessions(prev => prev.map(s => {
@@ -245,12 +291,12 @@ export function useChat(options: UseChatOptions) {
                   fullContent += data.content;
                   currentTextBlock += data.content;
                   
-                  // 更新或创建最后一个文本块
+                  // 更新或创建最后一个文本块（不可变更新）
                   const lastBlock = contentBlocks[contentBlocks.length - 1];
                   if (lastBlock && lastBlock.type === 'text') {
-                    lastBlock.text = currentTextBlock;
+                    contentBlocks = [...contentBlocks.slice(0, -1), { type: 'text', text: currentTextBlock }];
                   } else if (currentTextBlock) {
-                    contentBlocks.push({ type: 'text', text: currentTextBlock });
+                    contentBlocks = [...contentBlocks, { type: 'text', text: currentTextBlock }];
                   }
                   
                   setSessions(prev => prev.map(s => {
@@ -276,10 +322,9 @@ export function useChat(options: UseChatOptions) {
                     input: data.input,
                     status: 'running'
                   };
-                  currentToolCalls.push(toolCall);
-                  
-                  // 添加工具调用块
-                  contentBlocks.push({ type: 'tool_use', toolCall });
+                  // 不可变更新
+                  currentToolCalls = [...currentToolCalls, toolCall];
+                  contentBlocks = [...contentBlocks, { type: 'tool_use', toolCall }];
                   
                   setSessions(prev => prev.map(s => {
                     if (s.id === realSessionId) {
@@ -302,27 +347,42 @@ export function useChat(options: UseChatOptions) {
                     : currentToolCalls.length - 1;
                   
                   if (toolIndex >= 0) {
-                    currentToolCalls[toolIndex].status = data.isError || data.is_error ? 'error' : 'completed';
-                    currentToolCalls[toolIndex].isError = data.isError || data.is_error || false;
-                    
                     // 提取结果内容（CLI 返回的 content 可能是数组）
                     const rawContent = data.content;
+                    let resultStr: string;
                     if (Array.isArray(rawContent)) {
-                      currentToolCalls[toolIndex].result = rawContent
+                      resultStr = rawContent
                         .map((c: any) => (typeof c === 'object' && c.text) ? c.text : JSON.stringify(c))
                         .join('\n');
                     } else if (typeof rawContent === 'string') {
-                      currentToolCalls[toolIndex].result = rawContent;
+                      resultStr = rawContent;
                     } else {
-                      currentToolCalls[toolIndex].result = JSON.stringify(rawContent);
+                      resultStr = JSON.stringify(rawContent);
                     }
+                    
+                    // 不可变更新 toolCall
+                    const updatedToolCall: ToolCall = {
+                      ...currentToolCalls[toolIndex],
+                      status: data.isError || data.is_error ? 'error' : 'completed',
+                      isError: data.isError || data.is_error || false,
+                      result: resultStr,
+                    };
+                    currentToolCalls = [
+                      ...currentToolCalls.slice(0, toolIndex),
+                      updatedToolCall,
+                      ...currentToolCalls.slice(toolIndex + 1),
+                    ];
                     
                     // 同步更新 contentBlocks 中对应的工具调用
                     const blockIndex = contentBlocks.findIndex(
-                      b => b.type === 'tool_use' && b.toolCall.id === currentToolCalls[toolIndex].id
+                      b => b.type === 'tool_use' && b.toolCall.id === updatedToolCall.id
                     );
                     if (blockIndex >= 0) {
-                      (contentBlocks[blockIndex] as { type: 'tool_use'; toolCall: ToolCall }).toolCall = { ...currentToolCalls[toolIndex] };
+                      contentBlocks = [
+                        ...contentBlocks.slice(0, blockIndex),
+                        { type: 'tool_use' as const, toolCall: updatedToolCall },
+                        ...contentBlocks.slice(blockIndex + 1),
+                      ];
                     }
                     
                     setSessions(prev => prev.map(s => {
@@ -372,7 +432,7 @@ export function useChat(options: UseChatOptions) {
         }
       }
     } catch (error: any) {
-      console.error('Chat error:', error);
+      console.error('[useChat] Error caught:', error?.name, error?.message, error);
       const errorMsg = error?.name === 'AbortError' 
         ? '请求超时，请稍后重试' 
         : '发生错误，请重试';

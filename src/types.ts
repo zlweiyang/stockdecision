@@ -39,6 +39,7 @@ export interface Message {
   model?: string;
   timestamp: Date;
   isStreaming?: boolean;
+  statusText?: string;  // 当前处理状态文本（如"正在搜索数据..."）
   toolCalls?: ToolCall[];  // 保留用于兼容
   contentBlocks?: ContentBlock[];  // 新增：按顺序排列的内容块
 }

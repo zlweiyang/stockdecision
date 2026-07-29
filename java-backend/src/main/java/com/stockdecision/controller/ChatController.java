@@ -48,6 +48,12 @@ public class ChatController {
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@RequestBody ChatRequest request) {
         SseEmitter emitter = new SseEmitter(600_000L); // 10分钟超时
+        final boolean[] emitterClosed = {false}; // 使用数组实现可变闭包
+
+        // SSE 连接关闭时标记，避免后续发送事件抛异常
+        emitter.onCompletion(() -> { emitterClosed[0] = true; log.debug("SSE 连接完成"); });
+        emitter.onTimeout(() -> { emitterClosed[0] = true; log.warn("SSE 连接超时"); });
+        emitter.onError(e -> { emitterClosed[0] = true; log.warn("SSE 连接异常: {}", e.getMessage()); });
 
         executor.execute(() -> {
             try {
@@ -112,6 +118,9 @@ public class ChatController {
                 initData.put("model", model);
                 sendEvent(emitter, initData);
 
+                // 4.1 立即发送处理中状态，避免前端长静默等待
+                sendStatus(emitter, "processing", "正在启动 AI 分析引擎...");
+
                 // 5. 获取历史对话
                 List<Map<String, String>> history = new ArrayList<>();
                 List<Message> pastMessages = sessionService.getMessagesBySession(session.getId());
@@ -124,17 +133,35 @@ public class ChatController {
                     }
                 }
 
+                // 5.1 CLI 启动后发送搜索状态
+                sendStatus(emitter, "processing", "正在搜索最新市场数据（可能需要 15-30 秒）...");
+
                 // 6. 流式调用 AI
                 final StringBuilder fullContent = new StringBuilder();
                 final List<ToolCall> toolCalls = new ArrayList<>();
 
                 agentService.chat(userMessage, model, effectiveSystemPrompt, cwd, permissionMode, history, maxTurns,
                         event -> {
+                            // 客户端已断开，跳过后续事件处理
+                            if (emitterClosed[0]) return;
+
                             try {
                                 String type = event.getKey();
                                 String data = event.getValue();
 
                                 switch (type) {
+                                    case "system":
+                                        // CLI 系统事件（初始化、状态等），转为 status 让前端感知进度
+                                        try {
+                                            @SuppressWarnings("unchecked")
+                                            Map<String, Object> sysMap = objectMapper.readValue(data, Map.class);
+                                            String subType = sysMap.containsKey("subtype") ? (String) sysMap.get("subtype") : "";
+                                            if ("init".equals(subType)) {
+                                                sendStatus(emitter, "processing", "AI 模型已加载，开始分析...");
+                                            }
+                                        } catch (Exception ignored) {}
+                                        break;
+
                                     case "thinking":
                                         @SuppressWarnings("unchecked")
                                         Map<String, Object> thinkMap = objectMapper.readValue(data, Map.class);
@@ -205,14 +232,12 @@ public class ChatController {
                                             log.debug("忽略非 JSON 事件: {}", type);
                                         }
                                 }
+                            } catch (IOException e) {
+                                // 客户端断连，标记 emitter 已关闭
+                                emitterClosed[0] = true;
+                                log.debug("SSE 发送失败，客户端已断开: {}", e.getMessage());
                             } catch (Exception e) {
                                 log.error("处理SSE事件失败: type={}", event.getKey(), e);
-                                try {
-                                    Map<String, Object> errData = new HashMap<>();
-                                    errData.put("type", "error");
-                                    errData.put("message", e.getMessage());
-                                    sendEvent(emitter, errData);
-                                } catch (IOException ignored) {}
                             }
                         });
 
@@ -244,9 +269,6 @@ public class ChatController {
             }
         });
 
-        emitter.onCompletion(() -> log.debug("SSE 连接完成"));
-        emitter.onTimeout(() -> log.warn("SSE 连接超时"));
-
         return emitter;
     }
 
@@ -277,6 +299,21 @@ public class ChatController {
     private void sendEvent(SseEmitter emitter, Object data) throws IOException {
         emitter.send(SseEmitter.event()
                 .data(objectMapper.writeValueAsString(data)));
+    }
+
+    /**
+     * 发送状态更新事件，让前端感知处理进度
+     */
+    private void sendStatus(SseEmitter emitter, String status, String message) {
+        try {
+            Map<String, Object> statusData = new HashMap<>();
+            statusData.put("type", "status");
+            statusData.put("status", status);
+            statusData.put("message", message);
+            sendEvent(emitter, statusData);
+        } catch (IOException e) {
+            log.debug("发送 status 事件失败（客户端可能已断开）: {}", e.getMessage());
+        }
     }
 
     /**

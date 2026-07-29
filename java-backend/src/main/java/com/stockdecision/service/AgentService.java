@@ -129,7 +129,7 @@ public class AgentService {
 
         String effectiveModel = model != null ? model : defaultModel;
         String effectivePrompt = systemPrompt != null ? systemPrompt : defaultSystemPrompt;
-        String effectiveCwd = cwd != null ? cwd : System.getProperty("user.dir");
+        String effectiveCwd = resolveEffectiveCwd(cwd);
         int effectiveMaxTurns = maxTurnsOverride > 0 ? maxTurnsOverride : maxTurns;
 
         // 构建完整提示词（含历史记录）
@@ -191,9 +191,10 @@ public class AgentService {
                     processCliOutput(line, onEvent);
                 }
             } catch (IOException e) {
-                log.error("读取 CLI 输出失败", e);
-                onEvent.accept(new AbstractMap.SimpleEntry<>("error",
-                        "{\"message\":\"读取输出失败: " + escapeJson(e.getMessage()) + "\"}"));
+                // 客户端断连时会触发此异常，属于正常情况
+                if (!Thread.currentThread().isInterrupted()) {
+                    log.warn("读取 CLI 输出异常: {}", e.getMessage());
+                }
             }
         });
 
@@ -202,8 +203,10 @@ public class AgentService {
             boolean finished = process.waitFor(cliTimeout, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
-                onEvent.accept(new AbstractMap.SimpleEntry<>("error",
-                        "{\"message\":\"CLI 执行超时 (" + cliTimeout + "秒)\"}"));
+                try {
+                    onEvent.accept(new AbstractMap.SimpleEntry<>("error",
+                            "{\"message\":\"CLI 执行超时 (" + cliTimeout + "秒)\"}"));
+                } catch (Exception ignored) {}
             }
             readFuture.get(10, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
@@ -213,6 +216,9 @@ public class AgentService {
             executor.shutdownNow();
         }
 
+        if (process.isAlive()) {
+            process.destroyForcibly();
+        }
         int exitCode = process.exitValue();
         if (exitCode != 0) {
             log.warn("CodeBuddy CLI 退出码: {}", exitCode);
@@ -454,6 +460,40 @@ public class AgentService {
         }
     }
 
+    /**
+     * 解析有效的工作目录：如果 cwd 指向 java-backend 子目录，自动切换到项目根目录
+     */
+    private String resolveEffectiveCwd(String cwd) {
+        if (cwd != null && !cwd.isEmpty()) {
+            // 如果前端传了明确的工作目录，优先使用
+            File dir = new File(cwd);
+            if (dir.exists() && dir.isDirectory()) {
+                // 如果工作目录是 java-backend，使用上级目录（项目根目录）
+                if (dir.getName().equals("java-backend")) {
+                    File parent = dir.getParentFile();
+                    if (parent != null && parent.exists()) {
+                        log.info("CWD 自动修正: {} -> {}", cwd, parent.getAbsolutePath());
+                        return parent.getAbsolutePath();
+                    }
+                }
+                return cwd;
+            }
+        }
+
+        // 使用系统 user.dir
+        String userDir = System.getProperty("user.dir");
+        File dir = new File(userDir);
+        // 如果 user.dir 是 java-backend，使用上级项目根目录
+        if (dir.getName().equals("java-backend")) {
+            File parent = dir.getParentFile();
+            if (parent != null && parent.exists()) {
+                log.info("user.dir 自动修正: {} -> {}", userDir, parent.getAbsolutePath());
+                return parent.getAbsolutePath();
+            }
+        }
+        return userDir;
+    }
+
     private String escapeJson(String text) {
         if (text == null) return "";
         return text.replace("\\", "\\\\")
@@ -563,13 +603,15 @@ public class AgentService {
 
     /**
      * 根据分析类型和模型动态计算 maxTurns
+     * 注意：maxTurns 越大，请求耗时越长。stock 类型需要多次 WebSearch，
+     *       每次搜索约 10-15 秒，建议控制在 8 轮以内以保证 1-2 分钟内返回。
      */
     public int getMaxTurns(String analysisType, String model) {
         int baseTurns = 10;
         if ("stock-screen".equals(analysisType)) {
-            baseTurns = 18;
+            baseTurns = 12;
         } else if ("stock".equals(analysisType)) {
-            baseTurns = 14;
+            baseTurns = 7;
         } else if ("market_overview".equals(analysisType)) {
             baseTurns = 8;
         }
@@ -577,10 +619,10 @@ public class AgentService {
         if (model != null) {
             String modelLower = model.toLowerCase();
             if (modelLower.contains("opus")) {
-                baseTurns = Math.max(8, baseTurns - 2);
+                baseTurns = Math.max(6, baseTurns - 1);
             }
             if (modelLower.contains("flash") || modelLower.contains("turbo")) {
-                baseTurns = Math.min(25, baseTurns + 3);
+                baseTurns = Math.min(18, baseTurns + 3);
             }
         }
 
